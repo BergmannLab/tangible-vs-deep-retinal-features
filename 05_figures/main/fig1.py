@@ -73,8 +73,9 @@ def main() -> int:
     box = PdfReader(str(pdf)).pages[0].mediabox
     width_pt, height_pt = float(box.width), float(box.height)
     width_px = int(round(width_pt / 72.0 * PNG_DPI))
-    subprocess.run([rsvg, "-f", "png", "-w", str(width_px), "-o", str(png), str(ARTWORK)],
-                   check=True)
+    # White behind it: the drawing's own margin is transparent, which a dark viewer shows black.
+    subprocess.run([rsvg, "-f", "png", "-w", str(width_px), "-b", "white",
+                    "-o", str(png), str(ARTWORK)], check=True)
 
     for path in (pdf, png):
         if not path.is_file() or path.stat().st_size == 0:

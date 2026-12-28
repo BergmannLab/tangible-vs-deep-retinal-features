@@ -18,3 +18,8 @@ clone with no network.
 BSD-3-Clause asks that the copyright notice and licence text travel with a redistribution,
 which is what `LICENSE-pixi.txt` is for. prefix.dev publishes no separate trademark or brand
 policy; the logo is used here for what it is — a link to the pixi project's own site.
+
+## `figures/`
+
+Reduced copies of the six main figures, made from the files that
+`pixi run figures` writes to `results/main_figures/`.

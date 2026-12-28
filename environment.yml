@@ -1,0 +1,34 @@
+# The route without pixi: one conda environment that builds all six main figures.
+#
+#   conda env create -f environment.yml
+#   conda activate tif-figures
+#   python 05_figures/main/build_all.py
+#
+# Works with conda and mamba on Linux, macOS (Apple chip) and Windows. The Python packages
+# are the published versions, from requirements.txt. pixi.lock is the route that also pins
+# every other package by build; see pixi.toml for the reasons behind the versions.
+name: tif-figures
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.8
+  - pip
+  - pyyaml==6.0   # from conda because PyPI has no build of it for Apple chips
+  # programs the figure scripts call
+  - ghostscript=10.07.1
+  - librsvg
+  - poppler
+  - qpdf
+  # R, for Figure 3
+  - r-base>=4.4,<4.6
+  - r-cowplot=1.2.0
+  - r-dplyr
+  - r-ggplot2=4.0.3
+  - r-ggrepel
+  - r-grimport2
+  - r-rsvg
+  - r-scales
+  - r-yaml
+  - pip:
+      - -r requirements.txt

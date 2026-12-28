@@ -26,7 +26,8 @@ judgement in the hands of whoever knows what they changed, and the default is to
 everything. The assembly always runs.
 
 The two R strips need the `r` pixi environment and the two Python ones the default
-environment, so each is launched through its own `pixi run`.
+environment, so each is launched through its own `pixi run`. Without pixi, all of them run in
+the environment that is active (src/toolchain.py).
 """
 from __future__ import annotations
 
@@ -39,17 +40,15 @@ from functools import partial
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+from src.toolchain import prepare_environment, python_command, r_command  # noqa: E402
 
 # key -> (what it draws, the command that draws it)
 STRIPS = {
-    "snp": ("a b c", ["pixi", "run", "-e", "r", "Rscript",
-                      "05_figures/main/fig3_snp.R"]),
-    "gene": ("d e f", ["pixi", "run", "-e", "r", "Rscript",
-                       "05_figures/main/fig3_gene.R"]),
-    "polygenicity": ("g h i j", ["pixi", "run", "python",
-                                 "05_figures/main/fig3_polygenicity.py"]),
-    "pathway": ("k", ["pixi", "run", "python",
-                      "05_figures/main/fig3_pathway.py"]),
+    "snp": ("a b c", r_command() + ["05_figures/main/fig3_snp.R"]),
+    "gene": ("d e f", r_command() + ["05_figures/main/fig3_gene.R"]),
+    "polygenicity": ("g h i j", python_command() + ["05_figures/main/fig3_polygenicity.py"]),
+    "pathway": ("k", python_command() + ["05_figures/main/fig3_pathway.py"]),
 }
 # The strips carrying a QQ panel, and so the only ones --double-log means anything to.
 QQ_STRIPS = {"snp", "gene"}
@@ -103,6 +102,7 @@ def main(argv=None) -> int:
     else:
         wanted = list(STRIPS)
 
+    prepare_environment()
     print("Building {} of Figure 3's 4 strips, {} at a time:".format(
         len(wanted), min(args.jobs, len(wanted))))
     for key in wanted:
@@ -123,7 +123,7 @@ def main(argv=None) -> int:
         raise SystemExit("\n{} strip(s) failed: {}".format(len(failed), ", ".join(failed)))
     print("  strips         {:6.1f} s total (wall clock)\n".format(time.time() - started))
 
-    assemble = ["pixi", "run", "python", "05_figures/main/fig3.py"]
+    assemble = python_command() + ["05_figures/main/fig3.py"]
     if not args.png:
         assemble.append("--no-png")
     done = subprocess.run(assemble, cwd=str(REPO_ROOT))

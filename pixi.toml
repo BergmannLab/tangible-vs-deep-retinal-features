@@ -1,4 +1,4 @@
-[project]
+[workspace]
 name = "minimum-viable-preprint"
 description = "Tangible vs deep retinal features -- analysis and figure environment"
 version = "0.1.0"
@@ -109,13 +109,9 @@ progressbar = "==2.5"
 # optional (score_genes.py --no-gpu); cupy only fails if you ask for a GPU.
 # cupy-cuda117 is declared per platform at the bottom of this file: it has no macOS wheel.
 
-# The logarithmic-thinning satellite, pinned to its release tag rather than vendored.
-# The library keeps flexible ranges so it stays co-installable; reproducibility lives
-# here, at the point of use, where pixi.lock resolves the tag to an exact commit.
-# v1.0.0 == ec1c744.
-# Imported by the replication pipeline's sumstats preprocessing and thinning steps.
-# Its core is stdlib-only, so this adds no transitive dependencies.
-logarithmic-thinning = { git = "https://github.com/BergmannLab/logarithmic-thinning.git", tag = "v1.0.0" }
+# logarithmic-thinning (Manhattan and QQ point reduction) is NOT here: no script in this
+# release imports it, and installing it from its repository would make git a requirement.
+# The published thinning used v1.0.0 == ec1c744.
 
 # ---------------------------------------------------------------------------
 # R (22 .R scripts + the legacy .Rmd producers). Versions again read off the
@@ -221,12 +217,14 @@ r = { features = ["r"], no-default-feature = true }
 ldsc = { features = ["ldsc"], no-default-feature = true }
 
 [tasks]
+# `pixi run figures` builds all six main figures; `pixi run figures 3 5` only those two.
+figures = "python 05_figures/main/build_all.py"
 
 # ---------------------------------------------------------------------------
 # Platforms beyond linux-64
 #
 # The published analyses ran on linux-64, and that section of pixi.lock is the
-# environment they ran in, unchanged. osx-arm64 and win-64 are solved from this same
+# environment they ran in, plus Ghostscript and Poppler, which came from the system then. osx-arm64 and win-64 are solved from this same
 # manifest and then held, package by package, to the linux-64 lock wherever the locked
 # version is built for the platform. The pins below are exactly those holds; the few
 # packages that could not be held are named next to them.
@@ -246,9 +244,12 @@ patsy = "==1.0.2"
 # librsvg 2.60.2 has no osx-arm64 build; the solver takes 2.60.0, the nearest.
 #
 # ghostscript (src/display_item.py crops to the ink with `gs`) and poppler (`pdftoppm`,
-# fig3.py --png) come from the system on linux-64, as they did for the published run.
-# They are declared on osx-arm64 and win-64 so those machines need nothing outside pixi;
-# ghostscript at the version the r environment locks.
+# fig3.py --png) are declared on every platform, so that no machine needs anything outside
+# pixi; ghostscript at the version the r environment locks.
+[target.linux-64.dependencies]
+ghostscript = "==10.07.1"
+poppler = "*"
+
 [target.osx-arm64.dependencies]
 openssl = "==3.6.3"
 qpdf = "==12.3.2"

@@ -24,12 +24,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import shutil
+import socket
+import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
@@ -41,8 +46,10 @@ SANDBOX_PREFIX = "10.5072"  # Zenodo sandbox issues DOIs under this prefix
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = REPO_ROOT / "config.yaml"
 DEFAULT_CACHE = REPO_ROOT / "data" / "external"
-TIMEOUT = 60
+TIMEOUT = 30
 CHUNK = 1 << 20  # 1 MiB
+RECORD_MAX_AGE = 3600  # seconds the record's file list is reused before asking Zenodo again
+RETRY_WAITS = (2, 5, 15, 30)  # seconds; Zenodo sometimes answers with a passing error
 
 
 class FetchError(RuntimeError):
@@ -84,6 +91,76 @@ def _source_spec(config: dict, name: str) -> dict:
 # --------------------------------------------------------------------------- zenodo
 
 
+@lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    """Certificate checking for the downloads, always on.
+
+    Python 3.8 cannot read some Windows certificate stores: a single malformed entry makes
+    it fail with "ASN1: NOT_ENOUGH_DATA". The environment carries its own list of
+    certificate authorities, which is then used instead.
+    """
+    try:
+        return ssl.create_default_context()
+    except ssl.SSLError:
+        for folder in ("Library/ssl", "ssl"):  # Windows, then Linux and macOS
+            bundle = Path(sys.prefix) / folder / "cacert.pem"
+            if bundle.is_file():
+                return ssl.create_default_context(cafile=str(bundle))
+        raise
+
+
+def _retry(action):
+    """Run `action` (one complete request), trying again if the failure is likely to pass.
+
+    That is a server error, "too many requests", a timeout or a dropped connection. No
+    network at all, a refused certificate or a missing record will not change, so those
+    fail at once.
+    """
+    for wait in RETRY_WAITS + (None,):
+        try:
+            return action()
+        except urllib.error.HTTPError as error:
+            if wait is None or not (error.code == 429 or error.code >= 500):
+                raise
+            problem = "error {}".format(error.code)
+        except (OSError, http.client.HTTPException) as error:  # URLError is an OSError
+            reason = getattr(error, "reason", error)
+            lasting = isinstance(reason, (ssl.SSLCertVerificationError, socket.gaierror))
+            if wait is None or lasting:
+                raise
+            problem = str(reason) or type(reason).__name__
+        print("[fetch_data] Zenodo: {}; trying again in {} s".format(problem, wait),
+              file=sys.stderr, flush=True)
+        time.sleep(wait)
+
+
+def _open(request):
+    return urllib.request.urlopen(request, timeout=TIMEOUT, context=_ssl_context())
+
+
+def _saved_record(path: Path, max_age: Optional[float] = None) -> Optional[dict]:
+    """The record as last seen, or None if there is none (or it is older than max_age)."""
+    try:
+        if max_age is not None and time.time() - path.stat().st_mtime > max_age:
+            return None
+        with open(str(path), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _save_record(path: Path, record: dict) -> None:
+    # Figure 3's scripts fetch at the same time, so write aside and move into place.
+    part = path.with_name("{}.{}.part".format(path.name, os.getpid()))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(part), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.replace(str(part), str(path))
+    except OSError:
+        pass  # only a convenience; the next call asks Zenodo again
+
+
 def _bare_doi(doi: str) -> str:
     """Strip any resolver prefix, leaving '<prefix>/zenodo.<id>' or a bare id."""
     text = doi.strip().rstrip("/")
@@ -122,16 +199,27 @@ def api_base(doi: str) -> str:
 
 
 def resolve_record(doi: str) -> dict:
-    """Resolve a (concept) DOI to the latest published record's API JSON."""
-    import json
+    """Resolve a (concept) DOI to the latest published record's API JSON.
 
+    The answer is saved next to the downloaded files and reused for an hour, so that a
+    build asks Zenodo once and not once per script. If Zenodo cannot be reached, the saved
+    answer is used however old it is, and a line says so.
+    """
     recid = record_id_from_doi(doi)
     url = "{}/{}".format(api_base(doi), recid)
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    try:
+    saved = _cache_dir(_load_config()) / ".zenodo_{}.json".format(recid)
+    record = _saved_record(saved, max_age=RECORD_MAX_AGE)
+    if record is not None:
+        return record
+
+    def ask():
+        request = urllib.request.Request(url, headers={"Accept": "application/json"})
         # urlopen follows the concept -> latest-version redirect for us.
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            record = json.load(response)
+        with _open(request) as response:
+            return json.load(response)
+
+    try:
+        record = _retry(ask)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise FetchError(
@@ -139,13 +227,23 @@ def resolve_record(doi: str) -> dict:
                 "a draft, publish it or use a reserved DOI.".format(recid, doi)
             )
         if error.code in (401, 403):
-            raise FetchError(
-                "Zenodo record {} is restricted or embargoed; automated fetching "
-                "only works for open records.".format(recid)
+            problem = (
+                "access to Zenodo record {} was refused (HTTP {}). Either your network "
+                "blocks zenodo.org, or the record is not open.".format(recid, error.code)
             )
-        raise FetchError("Zenodo API error {} for {}".format(error.code, url))
-    except urllib.error.URLError as error:
-        raise FetchError("could not reach Zenodo ({}): {}".format(url, error.reason))
+        else:
+            problem = "Zenodo API error {} for {}".format(error.code, url)
+    except (OSError, http.client.HTTPException) as error:
+        problem = "could not reach Zenodo ({}): {}".format(url, getattr(error, "reason", error))
+    else:
+        _save_record(saved, record)
+        return record
+
+    record = _saved_record(saved)
+    if record is None:
+        raise FetchError(problem)
+    print("[fetch_data] {}\n[fetch_data] using the data list saved earlier".format(problem),
+          file=sys.stderr, flush=True)
     return record
 
 
@@ -205,9 +303,10 @@ def _download(url: str, dest: Path, expected_md5: Optional[str], size: Optional[
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.name + ".part")
     show_progress = sys.stderr.isatty() and bool(size)
-    downloaded = 0
-    try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response, open(partial, "wb") as handle:
+
+    def transfer():
+        downloaded = 0
+        with _open(url) as response, open(partial, "wb") as handle:
             while True:
                 chunk = response.read(CHUNK)
                 if not chunk:
@@ -219,8 +318,12 @@ def _download(url: str, dest: Path, expected_md5: Optional[str], size: Optional[
                         "\r    {:5.1f}%  {}".format(100 * downloaded / size, _human(downloaded))
                     )
                     sys.stderr.flush()
-    except (urllib.error.URLError, OSError) as error:
-        partial.unlink(missing_ok=True)
+
+    try:
+        _retry(transfer)
+    except (OSError, http.client.HTTPException) as error:
+        if partial.exists():
+            partial.unlink()
         raise FetchError("download failed for {}: {}".format(dest.name, error))
     finally:
         if show_progress:

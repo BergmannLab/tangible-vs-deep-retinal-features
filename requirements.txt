@@ -1,11 +1,9 @@
 # Pinned to the versions that produced the published results.
 #
 # pixi.toml + pixi.lock are the reproducible path (`pixi install`). This file exists
-# so the same stack can be built with conda/mamba, venv or uv instead: create a
-# Python 3.8 environment and `pip install -r requirements.txt`.
+# so the same stack can be built without pixi: environment.yml installs it, together with
+# R and the command-line programs the figures need (see "Without pixi" in README.md).
 #
-# Everything under 05_figures/ that is written in Python needs only these. The R
-# panels need R and the packages listed under [feature.r.dependencies] in pixi.toml;
 # LDSC needs its own Python 2.7 environment; PascalX is built from source by
 # tools/pascalx/install_pascalx.sh.
 
@@ -27,7 +25,7 @@ pyreadr==0.5.2
 tqdm==4.62.3
 
 # Not needed to build figures.
-# Replication pipeline (imports the satellite; pip syntax for the same pin pixi resolves):
+# Replication pipeline (imports the satellite; not in this release):
 #   logarithmic-thinning @ git+https://github.com/BergmannLab/logarithmic-thinning.git@v1.0.0
 # PascalX runtime:
 # cffi==1.16.0  sortedcontainers==2.4.0  fastnumbers==3.2.1  progressbar==2.5  cupy-cuda117==10.6.0
